@@ -9,7 +9,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth import logout
 from django.contrib.auth.views import LoginView
@@ -562,6 +562,13 @@ def _process_chat_message(request, case, message, received_at, timings, *, start
         f"{dict(ChatMessage.Role.choices).get(item['role'], 'BEM Care')}: {item['content']}"
         for item in history_items
     )
+    # Case and session reads are materialized. Return the connection before the
+    # model call so other requests can use PostgreSQL while this request waits.
+    if (connection.vendor == "postgresql"
+            and connection.connection is not None
+            and connection.get_autocommit()):
+        connection.close()
+
     agent_started = perf_counter()
     timings.agent_called = True
     try:

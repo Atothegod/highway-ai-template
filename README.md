@@ -184,3 +184,59 @@ Gunicorn ชุดนี้มี 16 request threads ผู้ใช้ที่
 เมื่อ CSV มี `lm_calls` และ `lm_call_durations_ms` ค่าจะแสดงจำนวนครั้งที่ DSPy เรียก LM
 และเวลาของแต่ละครั้งตามลำดับ โดยนับที่ขอบเขต DSPy LM การ retry ภายในครั้งเดียว
 หรือ cache hit อาจไม่ตรงกับจำนวน HTTP requests ที่ถึงผู้ให้บริการ
+
+### ทดลองลดเวลาโมเดลเดิม
+
+ถ้ารอบ 25 คนได้ DSPy LM หนึ่งครั้งต่อแชตและ `agent_ms` ยังสูง ให้ทดลองเปลี่ยน reasoning effort
+เฉพาะคอนเทนเนอร์ทดสอบ สำหรับ `gemini/gemini-2.5-flash` ให้เพิ่ม `-e GEMINI_REASONING_EFFORT=none`
+หน้าชื่อ service `backend` ในคำสั่งเปิด Gunicorn คง `GEMINI_MODEL`, จำนวน worker/thread, VM และฐานข้อมูลเดิม
+แล้วรัน smoke 1 คน ก่อนรัน 25 คนตามเดิม ถอด environment override เมื่อกลับไปทดสอบค่าเดิม
+เทียบทั้งเวลาตอบและผลเปิดเคส/จัดหมวดจาก CSV
+
+### ทดสอบการคืน PostgreSQL connection ระหว่างรอโมเดล
+
+หลังดึงโค้ดและ build image ใหม่ เปิด Gunicorn สำหรับทดสอบบน VM เดิม ใช้โมเดลจาก `.env`
+และกำหนด `GEMINI_REASONING_EFFORT=` ให้ใช้ค่าเริ่มต้นของโมเดล
+
+```bash
+docker compose run --rm --build --name bem-gunicorn-test \
+  -p 127.0.0.1:8001:8000 -e DJANGO_HTTPS_DOMAIN= -e GEMINI_REASONING_EFFORT= \
+  backend gunicorn config.wsgi:application --bind 0.0.0.0:8000 \
+    --worker-class gthread --workers 2 --threads 16 \
+    --access-logfile - --error-logfile -
+```
+
+เก็บจำนวน client connections ทุกประมาณหนึ่งวินาทีจากอีกเทอร์มินัล แล้วกด Ctrl+C หลังจบรอบทดสอบ
+
+```bash
+mkdir -p results
+docker compose exec -T postgres sh -c \
+  'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL' \
+  | tee "results/postgres-connections-$(date -u +%Y%m%dT%H%M%SZ).log"
+SELECT clock_timestamp() AS sampled_at,
+       count(*) AS connections,
+       count(*) FILTER (WHERE state = 'active') AS active,
+       count(*) FILTER (WHERE state = 'idle') AS idle
+FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();
+\watch 1
+SQL
+```
+
+รัน smoke 1 คน แล้วเทียบ 25 คนกับ baseline เดิมก่อนขยับเป็น 50, 100 และ 200 คนทีละรอบ
+เปลี่ยน `users` และใช้โฟลเดอร์ใหม่ในแต่ละรอบ
+
+```bash
+users=25
+run_dir="results/db-release-${users}-$(date -u +%Y%m%dT%H%M%SZ)"
+started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
+  --users "$users" --vm-metrics --p95-limit-ms 15000 --output "$run_dir/chat.csv"
+docker compose logs --timestamps --since "$started_at" postgres > "$run_dir/postgres.log" 2>&1
+docker logs --timestamps --since "$started_at" bem-gunicorn-test > "$run_dir/backend.log" 2>&1
+```
+
+เทียบจำนวนคำตอบสำเร็จ, p95, จำนวน connections และ PostgreSQL errors ในแต่ละรอบ
+สัญญาณว่ารองรับโหลด 200 คนคือได้คำตอบครบ 200/200 และไม่มี connection errors
+ส่วนเกณฑ์ p95 ≤ 15 วินาทีให้ดูแยกจากจำนวนคำตอบ Gunicorn `2×16` มี 32 ช่องประมวลผล
+จึงมีเวลารอคิวได้เมื่อจำนวนคำขอสูงกว่านั้น

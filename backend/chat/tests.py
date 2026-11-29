@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, TransactionTestCase
 from django.contrib.auth import get_user_model
 
 from .agent import AgentResult
@@ -506,3 +507,33 @@ class OperationsBoardTests(TestCase):
         self.assertEqual(str(self.case.longitude), self.values["longitude"])
         self.assertEqual(self.case.status_events.count(), 2)
         self.assertEqual(self.case.messages.count(), 2)
+
+
+class AgentDatabaseConnectionTests(TransactionTestCase):
+    @patch("chat.views.run_agent")
+    def test_chat_releases_postgres_connection_during_agent_call(self, mocked_agent):
+        if connection.vendor != "postgresql":
+            self.skipTest("Requires PostgreSQL")
+
+        self.client.post("/login/", {"username": "reporter", "pdpa_consent": "on"})
+        connections_during_agent = []
+
+        def reply(**kwargs):
+            connections_during_agent.append(connection.connection)
+            return AgentResult(
+                reply="รับทราบครับ", flow_state="COLLECTING", should_open_case=True,
+            )
+
+        mocked_agent.side_effect = reply
+        first = self.client.post(
+            "/api/chat/", {"message": "พบเหตุทดสอบ"}, content_type="application/json",
+        )
+        self.assertEqual(first.status_code, 200)
+        ticket = first.json()["case"]["ticket_id"]
+        second = self.client.post(
+            "/api/chat/", {"message": "ขอแจ้งรายละเอียดเพิ่ม"}, content_type="application/json",
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["case"]["ticket_id"], ticket)
+        self.assertEqual(connections_during_agent, [None, None])
+        self.assertEqual(IncidentReport.objects.get(pk=ticket).messages.count(), 4)

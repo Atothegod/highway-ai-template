@@ -162,11 +162,16 @@ def run_agent(*, case, history: str, message: str, lm_call_durations_ms=None) ->
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     callbacks = [LMCallTimer(lm_call_durations_ms)] if lm_call_durations_ms is not None else []
+    lm_options = {}
+    reasoning_effort = os.getenv("GEMINI_REASONING_EFFORT")
+    if reasoning_effort:
+        lm_options["reasoning_effort"] = reasoning_effort
     lm = dspy.LM(
         os.getenv("GEMINI_MODEL", "gemini/gemini-2.5-flash"),
         api_key=api_key,
         temperature=0.7,
         callbacks=callbacks,
+        **lm_options,
     )
     with dspy.context(lm=lm):
         raw = dspy.Predict(BEMIncidentSignature)(
