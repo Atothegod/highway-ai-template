@@ -26,9 +26,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             python manage.py runserver 0.0.0.0:8000"
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py migrate --noinput
+        exec gunicorn config.wsgi:application \
+          --bind 0.0.0.0:8000 --worker-class gthread \
+          --workers 2 --threads "${BEM_GUNICORN_THREADS:-16}" \
+          --access-logfile - --error-logfile - \
+          --access-logformat '%(t)s "%(r)s" %(s)s duration_us=%(D)s'
 
   nginx:
     image: nginx:stable-alpine

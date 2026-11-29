@@ -240,3 +240,34 @@ docker logs --timestamps --since "$started_at" bem-gunicorn-test > "$run_dir/bac
 สัญญาณว่ารองรับโหลด 200 คนคือได้คำตอบครบ 200/200 และไม่มี connection errors
 ส่วนเกณฑ์ p95 ≤ 15 วินาทีให้ดูแยกจากจำนวนคำตอบ Gunicorn `2×16` มี 32 ช่องประมวลผล
 จึงมีเวลารอคิวได้เมื่อจำนวนคำขอสูงกว่านั้น
+
+### เตรียม Gunicorn สำหรับใช้งาน 200 คน
+
+เก็บผล Gunicorn `2×16` ที่ตอบครบ 200 คนไว้เป็น baseline แล้วทดสอบ `2×24` บน VM เดิม
+โดยคงโมเดลและค่า thinking เดิม Compose ไฟล์หลักเริ่ม Gunicorn ที่ 2 workers × 16 threads
+ปรับจำนวน threads ต่อ worker ผ่าน `BEM_GUNICORN_THREADS`
+ใช้ฐานข้อมูลทดสอบสำหรับการยิงโหลด
+
+หยุดเฉพาะ Gunicorn ทดสอบเดิมบนพอร์ต 8001 แล้วเปิดใหม่
+
+```bash
+BEM_GUNICORN_THREADS=24 docker compose run \
+  --rm --build --name bem-gunicorn-test -p 127.0.0.1:8001:8000 \
+  -e DJANGO_HTTPS_DOMAIN= -e GEMINI_REASONING_EFFORT= backend
+```
+
+ใช้ `scripts/load_chat.py` ยิง 1 คนก่อน จากนั้น 50 และ 200 คน คงเกณฑ์ p95 ที่ 15 วินาทีเพื่อเทียบกับ baseline
+ตรวจจำนวนคำตอบครบ, p95, `outside_view_ms`, PostgreSQL errors และ VM metrics
+การทดสอบผ่านพอร์ต 8001 เรียก backend โดยตรง ถ้ามี staging ที่ใช้ HTTPS ผ่าน Nginx ให้ทดสอบเส้นทางนั้นด้วย
+ก่อนนำค่าไปใช้กับบริการจริง
+
+หลังเลือกค่าที่ทดสอบแล้ว ให้หยุดคอนเทนเนอร์ทดสอบ แล้วอัปเดตเฉพาะ backend ของบริการจริงในช่วงที่ยอมให้มีการสะดุดสั้น ๆ
+
+```bash
+BEM_GUNICORN_THREADS=24 docker compose up -d --build --no-deps backend
+docker compose logs --tail=50 backend
+```
+
+ตรวจหน้า login และส่งแชตหนึ่งข้อความผ่าน HTTPS ของบริการจริงหลังอัปเดต
+ถ้า `2×24` มีข้อผิดพลาดหรือช้าลง ให้ใช้ `docker compose up -d --build --no-deps backend` เพื่อกลับไปใช้ค่าเริ่มต้น 16 threads
+หากเลือกใช้ 24 threads ต่อเนื่อง ให้เพิ่ม `BEM_GUNICORN_THREADS=24` ใน `.env` ของ VM
