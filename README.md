@@ -271,3 +271,19 @@ docker compose logs --tail=50 backend
 ตรวจหน้า login และส่งแชตหนึ่งข้อความผ่าน HTTPS ของบริการจริงหลังอัปเดต
 ถ้า `2×24` มีข้อผิดพลาดหรือช้าลง ให้ใช้ `docker compose up -d --build --no-deps backend` เพื่อกลับไปใช้ค่าเริ่มต้น 16 threads
 หากเลือกใช้ 24 threads ต่อเนื่อง ให้เพิ่ม `BEM_GUNICORN_THREADS=24` ใน `.env` ของ VM
+
+### ทดสอบ 200 คนแบบทยอยส่ง
+
+เพิ่ม `--arrival-interval 2` เพื่อเริ่มแชตใหม่ทุก 2 วินาทีโดยให้คำขอก่อนหน้าทำงานต่อได้
+ใช้ backend ทดสอบและค่า Gunicorn เดิมเพื่อเทียบกับรอบ burst การส่งคนแรกถึงคนสุดท้ายใช้ประมาณ
+6 นาที 38 วินาที ส่วนเวลาตอบรายคนยังเริ่มจับตอนส่งคำขอของคนนั้น
+
+```bash
+run_dir="results/gunicorn-2x24-paced-200-$(date -u +%Y%m%dT%H%M%SZ)"
+python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
+  --users 200 --arrival-interval 2 --vm-metrics --p95-limit-ms 15000 \
+  --output "$run_dir/chat.csv"
+```
+
+เทียบ `Successful reply p95`, `agent_ms p95` และ `outside_view_ms p95` จากไฟล์สรุป
+เวลาจบทั้งรอบรวมช่วงทยอยส่ง ถ้าเว้น flag นี้ สคริปต์จะส่งพร้อมกันแบบเดิม

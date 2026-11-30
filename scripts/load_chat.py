@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send one synthetic BEM incident per user in a synchronized burst."""
+"""Send one synthetic BEM incident per user in a burst or at a fixed inter-request interval."""
 
 import argparse
 import csv
@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import re
 from threading import Barrier
-from time import perf_counter
+from time import perf_counter, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
@@ -135,7 +135,8 @@ def send(row, session, gate, base_url, timeout):
         "X-CSRFToken": csrf,
         "Referer": base_url + "/chat/",
     }
-    gate.wait()
+    if gate is not None:
+        gate.wait()
     started = perf_counter()
     row["sent_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     try:
@@ -185,6 +186,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True, help="Origin of the test deployment")
     parser.add_argument("--users", type=int, default=200)
+    parser.add_argument(
+        "--arrival-interval", type=float, default=0,
+        help="Seconds between chat starts; zero sends one synchronized burst",
+    )
     parser.add_argument("--timeout", type=float, default=120, help="HTTP socket timeout in seconds")
     parser.add_argument("--output", type=Path, default=Path("load-chat-results.csv"))
     parser.add_argument("--vm-metrics", action="store_true", help="Collect resources on this Linux VM")
@@ -197,6 +202,12 @@ def main():
         parser.error("--base-url must be an HTTP(S) origin without a path or credentials")
     if args.users < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--users and --timeout must be positive")
+    if not math.isfinite(args.arrival_interval) or args.arrival_interval < 0:
+        parser.error("--arrival-interval must be a finite non-negative number")
+    arrival_pattern = (
+        f"one chat start every {args.arrival_interval:g} s"
+        if args.arrival_interval else "one synchronized burst"
+    )
     summary_path = args.output.with_suffix(".summary.txt")
     metrics_path = args.output.with_suffix(".vm.csv")
     for path in [args.output, summary_path] + ([metrics_path] if args.vm_metrics else []):
@@ -216,7 +227,7 @@ def main():
         parser.error("--output must differ from the generated report paths")
 
     run_started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    burst_seconds = None
+    chat_seconds = None
     run_id = uuid4().hex[:10]
     rows = []
     for index in range(1, args.users + 1):
@@ -237,25 +248,34 @@ def main():
             sessions = list(pool.map(lambda row: prepare(row, base_url, args.timeout), rows))
 
         ready = [(row, session) for row, session in zip(rows, sessions) if session is not None]
-        print(f"Sending {len(ready)}/{args.users} chat requests in one burst...", flush=True)
+        print(f"Sending {len(ready)}/{args.users} chat requests: {arrival_pattern}...", flush=True)
         if ready:
-            gate = Barrier(len(ready) + 1)
+            gate = None if args.arrival_interval else Barrier(len(ready) + 1)
             with ThreadPoolExecutor(max_workers=len(ready)) as pool:
                 try:
-                    futures = [
-                        pool.submit(send, row, session, gate, base_url, args.timeout)
-                        for row, session in ready
-                    ]
+                    futures = []
+                    if gate is not None:
+                        futures = [
+                            pool.submit(send, row, session, gate, base_url, args.timeout)
+                            for row, session in ready
+                        ]
                     if args.vm_metrics:
                         monitor = VmMonitor(snapshot())
                         monitor.thread.start()
-                    burst_start = perf_counter()
-                    gate.wait()
+                    chat_start = perf_counter()
+                    if gate is not None:
+                        gate.wait()
+                    else:
+                        for index, (row, session) in enumerate(ready):
+                            if index:
+                                sleep(args.arrival_interval)
+                            futures.append(pool.submit(send, row, session, None, base_url, args.timeout))
                     for future in futures:
                         future.result()
-                    burst_seconds = perf_counter() - burst_start
+                    chat_seconds = perf_counter() - chat_start
                 except BaseException:
-                    gate.abort()
+                    if gate is not None:
+                        gate.abort()
                     raise
                 finally:
                     if monitor is not None:
@@ -269,6 +289,7 @@ def main():
     lines = [
         f"Run: {run_id} | UTC start: {run_started}",
         f"Target: {base_url}",
+        f"Arrival pattern: {arrival_pattern}",
         f"Users requested: {args.users} | Chat attempts: {len(ready)}",
         f"Successful replies: {len(latencies)}/{args.users} ({len(latencies) / args.users:.1%})",
         f"Login failures: {states['login_failed']} | Chat failures: {states['chat_failed']}",
@@ -282,8 +303,9 @@ def main():
         lines.append(f"Login diagnosis ({count} users, status {status}): {error}")
     if not ready:
         lines.append("No chat traffic reached the test endpoint. This run cannot assess agent capacity.")
-    if burst_seconds is not None:
-        lines.append(f"Burst duration: {burst_seconds:.2f} s")
+    if chat_seconds is not None:
+        label = "Chat phase duration" if args.arrival_interval else "Burst duration"
+        lines.append(f"{label}: {chat_seconds:.2f} s")
     percentiles = {}
     if latencies:
         for p in (50, 95, 99):
