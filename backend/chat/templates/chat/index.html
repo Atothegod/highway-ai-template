@@ -13,6 +13,12 @@
     .secure + .logout-form{margin-left:0}
     .logout-form button{padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--white);color:var(--navy);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer}
     @media(max-width:850px){.topbar{height:66px}.secure{display:none}.secure + .logout-form{margin-left:auto}.layout{height:calc(100vh - 66px);min-height:0;padding:0;display:block}.side{display:none}.chat{height:100%;border:0;border-radius:0}.bubble{max-width:88%}.flow{display:none}}
+    .assistant[data-pending] .bubble{display:flex;align-items:center;gap:10px;color:var(--navy);background:#f0f9fc;box-shadow:none}
+    .thinking-dots{display:inline-flex;gap:4px;flex:none}
+    .thinking-dots i{width:5px;height:5px;border-radius:50%;background:currentColor;animation:thinking-pulse 1.2s ease-in-out infinite}
+    .thinking-dots i:nth-child(2){animation-delay:.16s}.thinking-dots i:nth-child(3){animation-delay:.32s}
+    @keyframes thinking-pulse{0%,70%,100%{opacity:.35}35%{opacity:1}}
+    @media(prefers-reduced-motion:reduce){.thinking-dots i{animation:none}}
     .row.staff{flex-direction:column;align-items:flex-start;gap:3px}.staff-label{color:var(--navy);font-size:.8rem}
     #pin-card{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);white-space:normal}
     #pin-card p{margin:4px 0 8px}.pin-bubble:has(#pin-card){width:min(100%,440px)}
@@ -45,7 +51,7 @@
     <section class="chat">
       <div class="chat-head"><div class="avatar"><img src="{% static 'chat/bem-care-agent.png' %}" alt="BEM Care"></div><div><h1>BEM Care</h1><p>ผู้ช่วยชายสำหรับรับแจ้งเหตุทางพิเศษและรถไฟฟ้า</p></div><div class="flow"><small>ขั้นตอน</small><strong id="flow">รอรับแจ้ง</strong></div></div>
       <div id="messages"></div>
-      <div class="composer"><p class="safety">หากมีอันตรายเร่งด่วน โปรดออกจากพื้นที่เสี่ยง แจ้งเจ้าหน้าที่ใกล้จุดเกิดเหตุ และติดต่อบริการฉุกเฉินทันที</p><form id="chat-form" class="form"><input id="message" required autocomplete="off" maxlength="4000" placeholder="เล่าเหตุที่พบ สถานที่ และเวลาที่เกิดเหตุ…"><button id="send" type="submit">ส่ง</button></form></div>
+      <div class="composer"><p class="safety">หากมีอันตรายเร่งด่วน โปรดออกจากพื้นที่เสี่ยง แจ้งเจ้าหน้าที่ใกล้จุดเกิดเหตุ และติดต่อบริการฉุกเฉินทันที</p><form id="chat-form" class="form"><input id="message" required autocomplete="off" maxlength="4000" placeholder="เล่าเหตุที่พบ สถานที่ และเวลาที่เกิดเหตุ…"><button id="send" type="submit" disabled>ส่ง</button></form></div>
     </section>
   </main>
   <div id="pin-card" hidden data-url="{% url 'chat_pin' %}" data-tiles="{{ incident_tile_url }}" data-attribution="{{ incident_tile_attribution }}">
@@ -86,7 +92,19 @@ async function chatFetch(url,options){
   }
   return response;
 }
-function add(role,text,isStatusUpdate=false){const row=document.createElement('div');row.className=`row ${role}`;if(isStatusUpdate)row.dataset.statusUpdate="true";if(role==='staff'){const label=document.createElement('strong');label.textContent='เจ้าหน้าที่';label.className='staff-label';row.appendChild(label)}if(role==='assistant'){const icon=document.createElement('div');icon.className='bot-dot';const avatar=document.createElement('img');avatar.src=agentAvatar;avatar.alt='BEM Care';icon.appendChild(avatar);row.appendChild(icon)}const bubble=document.createElement('div');bubble.className='bubble';bubble.textContent=text;row.appendChild(bubble);box.appendChild(row);box.scrollTop=box.scrollHeight}
+function add(role,text,isStatusUpdate=false){const row=document.createElement('div');row.className=`row ${role}`;if(isStatusUpdate)row.dataset.statusUpdate="true";if(role==='staff'){const label=document.createElement('strong');label.textContent='เจ้าหน้าที่';label.className='staff-label';row.appendChild(label)}if(role==='assistant'){const icon=document.createElement('div');icon.className='bot-dot';const avatar=document.createElement('img');avatar.src=agentAvatar;avatar.alt='BEM Care';icon.appendChild(avatar);row.appendChild(icon)}const bubble=document.createElement('div');bubble.className='bubble';bubble.textContent=text;row.appendChild(bubble);box.appendChild(row);box.scrollTop=box.scrollHeight;return row}
+function showPendingReply(){
+  const row=add('assistant','');
+  row.dataset.pending='true';
+  const bubble=row.querySelector('.bubble');
+  bubble.setAttribute('role','status');
+  const dots=document.createElement('span');
+  dots.className='thinking-dots';
+  dots.setAttribute('aria-hidden','true');
+  for(let index=0;index<3;index++)dots.appendChild(document.createElement('i'));
+  bubble.append('BEM Care กำลังตอบกลับ',dots);
+  return row;
+}
 let pinCase=null;
 const pinCard=document.querySelector('#pin-card');
 const statusUpdates=document.querySelector('#status-updates');
@@ -110,7 +128,7 @@ function renderPinCase(item,attach=true){
   document.querySelector('#pin-location').textContent=[item.location,item.pin?'บันทึกหมุดแล้ว':''].filter(Boolean).join(' · ');
   if(attach&&(pinCard.hidden||previous?.location!==item.location||previous?.ticket_id!==item.ticket_id)){
     document.querySelector('#pin-cancel').click();
-    const bubbles=box.querySelectorAll('.assistant:not([data-status-update]) .bubble');
+    const bubbles=box.querySelectorAll('.assistant:not([data-status-update]):not([data-pending]) .bubble');
     const bubble=bubbles[bubbles.length-1];
     if(!bubble)return;
     pinCard.parentElement.classList.remove('pin-bubble');
@@ -148,11 +166,15 @@ form.addEventListener('submit',async event=>{
   add('user',message);
   input.value='';
   send.disabled=true;
+  const generation=chatGeneration;
+  const pending=showPendingReply();
   try{
     const response=await chatFetch('/api/chat/',{
       method:'POST',headers:{'Content-Type':'application/json','X-CSRFToken':csrf()},body:JSON.stringify({message}),
     });
     const data=await response.json();
+    pending.remove();
+    if(generation!==chatGeneration)return;
     if(!response.ok)throw new Error(data.error||'เกิดข้อผิดพลาด');
     if(data.started_new){
       // Invalidate any poll that started before the backend switched tickets.
@@ -162,8 +184,11 @@ form.addEventListener('submit',async event=>{
     if(data.reply)add('assistant',data.reply);
     if(data.reply&&data.case&&!data.case.pin&&data.case.flow_state==='CONFIRMING'&&document.querySelector('#pin-picker').hidden) pinCard.hidden=true;
     renderCase(data.case,Boolean(data.reply));
-  }catch(error){add('assistant',error.message)}
-  finally{send.disabled=false;input.focus()}
+  }catch(error){
+    pending.remove();
+    if(generation===chatGeneration)add('assistant',error.message);
+  }
+  finally{pending.remove();send.disabled=false;input.focus()}
 });
 document.querySelector('#reset').addEventListener('click',async()=>{if(ticket.className==='ticket'&&!confirm('เริ่มแจ้งเหตุใหม่? เคสปัจจุบันยังติดตามต่อได้ด้วย Ticket ID เดิม'))return;const response=await chatFetch('/api/chat/reset/',{method:'POST',headers:{'X-CSRFToken':csrf()}}).catch(()=>null);if(!response?.ok)return;const data=await response.json();lastEventId=Math.max(data.cursor||0,lastEventId);chatGeneration++;staffCursor=0;resetView();input.focus()});
 let chatGeneration=0;
@@ -190,6 +215,6 @@ async function poll(){
   }catch(error){/* retry on next interval */}
   finally{setTimeout(poll,7000)}
 }
-bootstrap().then(()=>setTimeout(poll,7000));
+bootstrap().then(()=>{send.disabled=false;setTimeout(poll,7000)});
 </script>
 </body></html>

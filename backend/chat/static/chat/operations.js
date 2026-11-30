@@ -439,10 +439,18 @@
             zIndexOffset: (priorities.length - priorities.indexOf(priority(incident))) * 10,
           }).addTo(layer);
           marker.getElement().setAttribute('aria-label', label);
-          marker.bindTooltip(
-            `<strong>${escape(label)}</strong><span class="${priority(incident)}">${escape(location(incident))}</span>`,
-            {direction: 'top', offset: [0, -13], className: 'map-tip'},
-          );
+          const tooltip = document.createElement('div');
+          tooltip.className = `map-tip-label ${priority(incident)}`;
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          dot.setAttribute('aria-hidden', 'true');
+          const summary = document.createElement('strong');
+          summary.textContent = group.length === 1
+            ? incident.ticket_id
+            : `${group.length} เคส`;
+          tooltip.append(dot, summary);
+          marker.bindTooltip(tooltip, {direction: 'auto', offset: [0, 0], className: 'map-tip'});
+          marker.on('popupopen', () => marker.closeTooltip());
           const popup = document.createElement('div');
           popup.className = 'map-popover';
           for (const entry of group) {

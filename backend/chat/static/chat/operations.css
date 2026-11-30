@@ -81,9 +81,10 @@ button { cursor: pointer; }
 .map-empty strong { color: var(--navy); }
 .map-empty p { margin: 4px 0 9px; color: var(--muted); font-size: 12px; }
 .feed-entry .pin-case { margin: 0 8px 8px; }
-.legend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 17px; min-height: 52px; padding: 8px 17px; font-size: 12px; color: var(--muted); }
-.legend strong { color: var(--ink); }
-.legend span, .priority { display: inline-flex; align-items: center; gap: 6px; }
+.map-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 17px; font-size: 12px; color: var(--ink); }
+.map-legend strong { margin-inline-end: 5px; }
+.map-legend span, .priority { display: inline-flex; align-items: center; gap: 6px; }
+.map-legend span { padding: 3px 8px; border-radius: 999px; background: var(--priority-bg); white-space: nowrap; }
 .HIGH { --priority: var(--high); --priority-bg: #fdeceb; }
 .MEDIUM { --priority: var(--medium); --priority-bg: #fff3de; }
 .LOW { --priority: var(--low); --priority-bg: #e6f5ec; }
@@ -91,9 +92,9 @@ button { cursor: pointer; }
 .dot, .lane-dot { height: 8px; width: 8px; flex: none; border-radius: 50%; background: var(--priority, var(--neutral)); }
 .case-marker { background: var(--priority); color: #fff; display: grid; place-items: center; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 2px 7px #052a4f65; font-weight: 800; }
 .case-marker:empty::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
-.map-tip { white-space: normal; max-width: min(240px, 50vw); }
-.map-tip strong, .map-tip span { display: block; overflow-wrap: anywhere; }
-.map-tip span { color: var(--priority); }
+#case-map .map-tip { padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); box-shadow: 0 2px 8px #052a4f26; }
+.map-tip-label { display: flex; align-items: center; gap: 7px; line-height: 1.35; }
+.map-tip-label strong { font-size: 12px; }
 .map-popover { display: grid; gap: 6px; max-height: 200px; overflow: auto; }
 .case-feed { display: flex; flex-direction: column; }
 .case-feed .panel-heading { border-bottom: 1px solid var(--line); }
