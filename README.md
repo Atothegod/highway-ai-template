@@ -145,7 +145,7 @@ python3 scripts/load_chat.py \
 แล้วเปิด Gunicorn บนพอร์ตเดิมและ VM เดิม โดยใช้ Compose ของระบบทดสอบ
 
 ```bash
-docker compose run --rm --build --name bem-gunicorn-test \
+BEM_USE_ASGI=0 docker compose run --rm --build --name bem-gunicorn-test \
   -p 127.0.0.1:8001:8000 -e DJANGO_HTTPS_DOMAIN= backend \
   sh -c 'python manage.py migrate --noinput &&
     exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 \
@@ -199,7 +199,7 @@ Gunicorn ชุดนี้มี 16 request threads ผู้ใช้ที่
 และกำหนด `GEMINI_REASONING_EFFORT=` ให้ใช้ค่าเริ่มต้นของโมเดล
 
 ```bash
-docker compose run --rm --build --name bem-gunicorn-test \
+BEM_USE_ASGI=0 docker compose run --rm --build --name bem-gunicorn-test \
   -p 127.0.0.1:8001:8000 -e DJANGO_HTTPS_DOMAIN= -e GEMINI_REASONING_EFFORT= \
   backend gunicorn config.wsgi:application --bind 0.0.0.0:8000 \
     --worker-class gthread --workers 2 --threads 16 \
@@ -244,14 +244,14 @@ docker logs --timestamps --since "$started_at" bem-gunicorn-test > "$run_dir/bac
 ### เตรียม Gunicorn สำหรับใช้งาน 200 คน
 
 เก็บผล Gunicorn `2×16` ที่ตอบครบ 200 คนไว้เป็น baseline แล้วทดสอบ `2×24` บน VM เดิม
-โดยคงโมเดลและค่า thinking เดิม Compose ไฟล์หลักเริ่ม Gunicorn ที่ 2 workers × 16 threads
-ปรับจำนวน threads ต่อ worker ผ่าน `BEM_GUNICORN_THREADS`
+โดยคงโมเดลและค่า thinking เดิม ใช้ `BEM_USE_ASGI=0` สำหรับการทดสอบ WSGI
+โหมด WSGI ใช้ 2 workers และปรับ threads ต่อ worker ผ่าน `BEM_GUNICORN_THREADS` (ค่าเริ่มต้น 16)
 ใช้ฐานข้อมูลทดสอบสำหรับการยิงโหลด
 
 หยุดเฉพาะ Gunicorn ทดสอบเดิมบนพอร์ต 8001 แล้วเปิดใหม่
 
 ```bash
-BEM_GUNICORN_THREADS=24 docker compose run \
+BEM_USE_ASGI=0 BEM_GUNICORN_THREADS=24 docker compose run \
   --rm --build --name bem-gunicorn-test -p 127.0.0.1:8001:8000 \
   -e DJANGO_HTTPS_DOMAIN= -e GEMINI_REASONING_EFFORT= backend
 ```
@@ -264,12 +264,12 @@ BEM_GUNICORN_THREADS=24 docker compose run \
 หลังเลือกค่าที่ทดสอบแล้ว ให้หยุดคอนเทนเนอร์ทดสอบ แล้วอัปเดตเฉพาะ backend ของบริการจริงในช่วงที่ยอมให้มีการสะดุดสั้น ๆ
 
 ```bash
-BEM_GUNICORN_THREADS=24 docker compose up -d --build --no-deps backend
+BEM_USE_ASGI=0 BEM_GUNICORN_THREADS=24 docker compose up -d --build backend
 docker compose logs --tail=50 backend
 ```
 
 ตรวจหน้า login และส่งแชตหนึ่งข้อความผ่าน HTTPS ของบริการจริงหลังอัปเดต
-ถ้า `2×24` มีข้อผิดพลาดหรือช้าลง ให้ใช้ `docker compose up -d --build --no-deps backend` เพื่อกลับไปใช้ค่าเริ่มต้น 16 threads
+ถ้า WSGI `2×24` มีข้อผิดพลาดหรือช้าลง ให้ตั้ง `BEM_USE_ASGI=0 BEM_GUNICORN_THREADS=16` ก่อนคำสั่ง deploy เดิม
 หากเลือกใช้ 24 threads ต่อเนื่อง ให้เพิ่ม `BEM_GUNICORN_THREADS=24` ใน `.env` ของ VM
 
 ### ทดสอบ 200 คนแบบทยอยส่ง
@@ -290,8 +290,8 @@ python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
 
 ### ทดลอง ASGI บน Docker Compose ไฟล์เดิม
 
-Compose ใช้ Gunicorn WSGI โดยค่าเริ่มต้น กำหนด `BEM_USE_ASGI=1` เพื่อเปิด Gunicorn ASGI
-และให้ endpoint แชตใช้ DSPy async งาน PostgreSQL ทำในช่วงสั้น ๆ ก่อนและหลังเรียกโมเดล
+Compose ใช้ Gunicorn ASGI โดยค่าเริ่มต้น Endpoint แชตใช้ DSPy async
+งาน PostgreSQL ทำในช่วงสั้น ๆ ก่อนและหลังเรียกโมเดล ตั้ง `BEM_USE_ASGI=0` เพื่อเลือก WSGI
 ASGI ใช้ 2 worker processes โดยค่าเริ่มต้น ปรับได้ด้วย `BEM_ASGI_WORKERS`
 แต่ละ worker จำกัดการเรียกโมเดลที่กำลังทำงานไว้ 48 รายการ จำนวนนี้เป็น concurrency
 โควตาจำนวนคำขอและ token ต่อนาทีของ Gemini ต้องพิจารณาแยกกัน
@@ -315,8 +315,8 @@ python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
   --users 200 --vm-metrics --p95-limit-ms 15000 --output "$run_dir/chat.csv"
 ```
 
-ดูจำนวนคำตอบ, p95, `agent_queue_ms`, `agent_ms` และ error log ก่อนเลือกค่า deploy
-ถ้าผลทดสอบดีและต้องการใช้ ASGI กับ backend จริง ให้หยุดคอนเทนเนอร์ทดสอบก่อน
-แล้วรัน `BEM_USE_ASGI=1 BEM_ASGI_WORKERS=2 docker compose up -d --build backend`
-หลัง deploy ให้ลองแชตผ่าน HTTPS และตรวจ static files
+ดูจำนวนคำตอบ, p95, `agent_queue_ms`, `agent_ms` และ error log
+เมื่อลง ASGI ให้บริการจริง ให้หยุดคอนเทนเนอร์ทดสอบก่อน แล้วรัน `docker compose up -d --build backend`
+เช็กว่า log ขึ้น `Using worker: asgi` และลองแชตผ่าน HTTPS พร้อมตรวจ static files
 กลับไป Gunicorn WSGI ด้วย `BEM_USE_ASGI=0 BEM_GUNICORN_THREADS=24 docker compose up -d backend`
+หากต้องการใช้ WSGI ต่อในการ deploy รอบถัดไป ให้ตั้ง `BEM_USE_ASGI=0` ใน `.env`
