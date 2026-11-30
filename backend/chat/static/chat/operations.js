@@ -370,6 +370,32 @@
     }
   }
 
+  function mapCaseSummary(incident, groupSize = 1) {
+    const summary = document.createElement('span');
+    summary.className = 'map-case-summary';
+    const heading = document.createElement('strong');
+    heading.textContent = title(incident);
+
+    const meta = document.createElement('span');
+    meta.className = 'map-case-meta';
+    const urgency = document.createElement('span');
+    urgency.className = `priority ${priority(incident)}`;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.setAttribute('aria-hidden', 'true');
+    urgency.append(dot, priorityLabels[priority(incident)]);
+    const status = document.createElement('span');
+    status.textContent = incident.status_label;
+    meta.append(urgency, status);
+    if (groupSize > 1) {
+      const additional = document.createElement('span');
+      additional.textContent = `อีก ${groupSize - 1} เคส`;
+      meta.append(additional);
+    }
+    summary.append(heading, meta);
+    return summary;
+  }
+
   function initializeMap() {
     const message = byId('map-message');
     const reset = byId('map-reset');
@@ -439,25 +465,17 @@
             zIndexOffset: (priorities.length - priorities.indexOf(priority(incident))) * 10,
           }).addTo(layer);
           marker.getElement().setAttribute('aria-label', label);
-          const tooltip = document.createElement('div');
-          tooltip.className = `map-tip-label ${priority(incident)}`;
-          const dot = document.createElement('span');
-          dot.className = 'dot';
-          dot.setAttribute('aria-hidden', 'true');
-          const summary = document.createElement('strong');
-          summary.textContent = group.length === 1
-            ? incident.ticket_id
-            : `${group.length} เคส`;
-          tooltip.append(dot, summary);
-          marker.bindTooltip(tooltip, {direction: 'auto', offset: [0, 0], className: 'map-tip'});
+          marker.bindTooltip(mapCaseSummary(incident, group.length), {
+            direction: 'auto', offset: [0, 0], className: 'map-tip',
+          });
           marker.on('popupopen', () => marker.closeTooltip());
           const popup = document.createElement('div');
           popup.className = 'map-popover';
           for (const entry of group) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'button';
-            button.textContent = `${title(entry)} · ${priorityLabels[priority(entry)]} · ${entry.status_label}`;
+            button.className = 'map-case-button';
+            button.append(mapCaseSummary(entry));
             button.addEventListener('click', () => {
               const latest = cases.find((candidate) => candidate.ticket_id === entry.ticket_id);
               if (latest) showCase(latest);
@@ -465,7 +483,7 @@
             popup.append(button);
             markerByCase.set(entry.ticket_id, marker);
           }
-          marker.bindPopup(popup);
+          marker.bindPopup(popup, {className: 'map-case-popup', maxWidth: 320});
         }
         if (firstRender) fit();
       },
