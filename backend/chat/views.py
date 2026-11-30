@@ -1,3 +1,4 @@
+from asyncio import Semaphore
 import json
 import os
 import re
@@ -9,7 +10,8 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from django.db import connection, transaction
+from asgiref.sync import sync_to_async
+from django.db import connection, connections, transaction
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth import logout
 from django.contrib.auth.views import LoginView
@@ -26,7 +28,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .agent import AGENT_PROFILE, run_agent
+from .agent import AGENT_PROFILE, run_agent, run_agent_async
 from .forms import ChatLoginForm, OperationsCaseForm, OperationsLoginForm, OperationsMoveForm
 from .models import ChatMessage, IncidentReport, StatusEvent
 from .notifications import STATUS_MESSAGES, notify_case_status, status_chat_message
@@ -508,18 +510,29 @@ def _receive_human_message(case, message):
 @chat_session_required
 def chat_api(request):
     started = perf_counter()
-    timings = SimpleNamespace(agent_seconds=0.0, agent_called=False, lm_call_durations_ms=[])
-    response = _chat_api_response(request, timings)
+    timings = _chat_timings()
+    return _timed_chat_response(_chat_api_response(request, timings), timings, started)
+
+
+def _chat_timings():
+    return SimpleNamespace(
+        agent_seconds=0.0, agent_queue_seconds=0.0, agent_called=False, lm_call_durations_ms=[],
+    )
+
+
+def _timed_chat_response(response, timings, started):
     view_ms = (perf_counter() - started) * 1000
     metrics = [f"chat_view;dur={view_ms:.2f}"]
     if timings.agent_called:
         metrics.append(f"agent;dur={timings.agent_seconds * 1000:.2f}")
+    if timings.agent_queue_seconds:
+        metrics.append(f"agent_queue;dur={timings.agent_queue_seconds * 1000:.2f}")
     metrics.extend(f"lm_call;dur={duration:.2f}" for duration in timings.lm_call_durations_ms)
     response["Server-Timing"] = ", ".join(metrics)
     return response
 
 
-def _chat_api_response(request, timings):
+def _chat_request_data(request):
     received_at = timezone.now()
     try:
         data = json.loads(request.body)
@@ -529,21 +542,111 @@ def _chat_api_response(request, timings):
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return JsonResponse({"error": "กรุณาระบุข้อความไม่เกิน 4,000 ตัวอักษร"}, status=400)
 
+    return message, received_at
+
+
+def _reset_chat_context(request):
+    request.session.pop("current_ticket_id", None)
+    request.session.pop("pre_case_history", None)
+
+
+def _chat_api_response(request, timings):
+    data = _chat_request_data(request)
+    if isinstance(data, JsonResponse):
+        return data
+    message, received_at = data
     case = _current_case(request)
     if case is None or case.status != IncidentReport.Status.CLOSED:
         response = _process_chat_message(request, case, message, received_at, timings)
         if response is not None:
             return response
     # Closing a case ends its chat context. The next message starts intake again.
-    request.session.pop("current_ticket_id", None)
-    request.session.pop("pre_case_history", None)
+    _reset_chat_context(request)
     response = _process_chat_message(request, None, message, received_at, timings, started_new=True)
     if response is not None:
         return response
     return JsonResponse({"error": "เคสนี้เพิ่งถูกปิด กรุณาส่งข้อความอีกครั้ง"}, status=409)
 
 
-def _process_chat_message(request, case, message, received_at, timings, *, started_new=False):
+# This limits concurrent model calls per ASGI worker. It is independent of
+# provider quotas measured in requests or tokens per minute.
+_async_agent_slots = Semaphore(48)
+
+
+@sync_to_async(thread_sensitive=False)
+def _chat_db_phase(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    finally:
+        connections.close_all()
+
+
+def _prepare_async_chat(request):
+    if not _chat_identity(request):
+        return JsonResponse({"error": "กรุณาเข้าสู่แชตและให้ความยินยอมก่อนใช้งาน"}, status=403)
+    data = _chat_request_data(request)
+    if isinstance(data, JsonResponse):
+        return data
+    message, received_at = data
+    return message, received_at, _current_case(request)
+
+
+@require_POST
+@never_cache
+async def chat_api_async(request):
+    started = perf_counter()
+    timings = _chat_timings()
+    response = await _chat_api_async_response(request, timings)
+    return _timed_chat_response(response, timings, started)
+
+
+async def _chat_api_async_response(request, timings):
+    data = await _chat_db_phase(_prepare_async_chat, request)
+    if isinstance(data, JsonResponse):
+        return data
+    message, received_at, case = data
+    if case is None or case.status != IncidentReport.Status.CLOSED:
+        response = await _process_chat_message_async(request, case, message, received_at, timings)
+        if response is not None:
+            return response
+    _reset_chat_context(request)
+    response = await _process_chat_message_async(
+        request, None, message, received_at, timings, started_new=True,
+    )
+    if response is not None:
+        return response
+    return JsonResponse({"error": "เคสนี้เพิ่งถูกปิด กรุณาส่งข้อความอีกครั้ง"}, status=409)
+
+
+async def _process_chat_message_async(request, case, message, received_at, timings, *, started_new=False):
+    context = await _chat_db_phase(_prepare_chat_message, request, case, message)
+    if isinstance(context, JsonResponse) or context is None:
+        return context
+    queue_started = perf_counter()
+    async with _async_agent_slots:
+        timings.agent_queue_seconds += perf_counter() - queue_started
+        started = perf_counter()
+        timings.agent_called = True
+        try:
+            result = await run_agent_async(
+                case=case or _blank_case(), history=context.history, message=message,
+                lm_call_durations_ms=timings.lm_call_durations_ms,
+            )
+        except Exception:
+            return _chat_agent_error()
+        finally:
+            timings.agent_seconds += perf_counter() - started
+    return await _chat_db_phase(
+        _save_chat_result, request, case, message, received_at, context.history_items, result,
+        started_new=started_new,
+    )
+
+
+def _chat_agent_error():
+    return JsonResponse({"error": "ระบบผู้ช่วยขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง"}, status=502)
+
+
+def _prepare_chat_message(request, case, message):
     if case and case.human_mode:
         with transaction.atomic():
             case = IncidentReport.objects.select_for_update().get(pk=case.pk)
@@ -557,11 +660,17 @@ def _process_chat_message(request, case, message, received_at, timings, *, start
         history_items = [{"role": item.role, "content": item.content} for item in previous]
     else:
         history_items = request.session.get("pre_case_history", [])[-MAX_HISTORY_MESSAGES:]
-    is_first_message = case is None
     history = "\n".join(
         f"{dict(ChatMessage.Role.choices).get(item['role'], 'BEM Care')}: {item['content']}"
         for item in history_items
     )
+    return SimpleNamespace(history_items=history_items, history=history)
+
+
+def _process_chat_message(request, case, message, received_at, timings, *, started_new=False):
+    context = _prepare_chat_message(request, case, message)
+    if isinstance(context, JsonResponse) or context is None:
+        return context
     # Case and session reads are materialized. Return the connection before the
     # model call so other requests can use PostgreSQL while this request waits.
     if (connection.vendor == "postgresql"
@@ -573,14 +682,21 @@ def _process_chat_message(request, case, message, received_at, timings, *, start
     timings.agent_called = True
     try:
         result = run_agent(
-            case=case or _blank_case(), history=history, message=message,
+            case=case or _blank_case(), history=context.history, message=message,
             lm_call_durations_ms=timings.lm_call_durations_ms,
         )
     except Exception:
-        return JsonResponse({"error": "ระบบผู้ช่วยขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง"}, status=502)
+        return _chat_agent_error()
     finally:
         timings.agent_seconds += perf_counter() - agent_started
 
+    return _save_chat_result(
+        request, case, message, received_at, context.history_items, result, started_new=started_new,
+    )
+
+
+def _save_chat_result(request, case, message, received_at, history_items, result, *, started_new):
+    is_first_message = case is None
     if case is None and not result.should_open_case:
         history_items.extend([
             {"role": ChatMessage.Role.USER, "content": message},

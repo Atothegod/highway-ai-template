@@ -111,7 +111,7 @@ def prepare(row, base_url, timeout):
 def record_server_timings(row, header):
     lm_calls = []
     for metric in header.split(","):
-        match = re.fullmatch(r"\s*(chat_view|agent|lm_call);dur=(\d+(?:\.\d+)?)\s*", metric)
+        match = re.fullmatch(r"\s*(chat_view|agent|agent_queue|lm_call);dur=(\d+(?:\.\d+)?)\s*", metric)
         if match:
             name, duration = match.groups()
             if name == "lm_call":
@@ -124,7 +124,8 @@ def record_server_timings(row, header):
     if view_ms != "":
         row["outside_view_ms"] = round(max(0, row["latency_ms"] - view_ms), 2)
         if agent_ms != "":
-            row["view_other_ms"] = round(max(0, view_ms - agent_ms), 2)
+            queue_ms = row.get("agent_queue_ms") or 0
+            row["view_other_ms"] = round(max(0, view_ms - agent_ms - queue_ms), 2)
 
 
 def send(row, session, gate, base_url, timeout):
@@ -234,7 +235,7 @@ def main():
         user_id = f"load-{run_id}-{index:03d}"
         rows.append(dict(
             user_id=user_id, article=article(index, user_id), reply="", state="",
-            http_status="", latency_ms="", chat_view_ms="", agent_ms="", view_other_ms="",
+            http_status="", latency_ms="", chat_view_ms="", agent_ms="", agent_queue_ms="", view_other_ms="",
             outside_view_ms="", lm_calls="", lm_call_durations_ms="", sent_at_utc="", ticket_id="", flow_state="", error="",
         ))
 
@@ -311,7 +312,7 @@ def main():
         for p in (50, 95, 99):
             percentiles[p] = latencies[math.ceil(len(latencies) * p / 100) - 1]
             lines.append(f"Successful reply p{p}: {percentiles[p]:.2f} ms")
-    for key in ("agent_ms", "chat_view_ms", "view_other_ms", "outside_view_ms"):
+    for key in ("agent_ms", "agent_queue_ms", "chat_view_ms", "view_other_ms", "outside_view_ms"):
         values = sorted(row[key] for row in rows if row["state"] == "ok" and row[key] != "")
         if values:
             p95 = values[math.ceil(len(values) * 0.95) - 1]

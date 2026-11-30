@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import path
 from django.views.generic import RedirectView
 from . import views
@@ -23,7 +24,7 @@ urlpatterns = [
     path("api/monitor/cases/", views.monitoring_cases, name="monitoring_cases"),
     path("api/chat/pin/", views.chat_pin, name="chat_pin"),
     path("api/chat/state/", views.chat_state, name="chat_state"),
-    path("api/chat/", views.chat_api, name="chat_api"),
+    path("api/chat/", views.chat_api_async if settings.BEM_ASGI else views.chat_api, name="chat_api"),
     path("api/ticket/status/", views.status_events, name="status_events"),
     path("api/chat/reset/", views.reset_chat, name="reset_chat"),
 ]

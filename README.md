@@ -287,3 +287,36 @@ python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
 
 เทียบ `Successful reply p95`, `agent_ms p95` และ `outside_view_ms p95` จากไฟล์สรุป
 เวลาจบทั้งรอบรวมช่วงทยอยส่ง ถ้าเว้น flag นี้ สคริปต์จะส่งพร้อมกันแบบเดิม
+
+### ทดลอง ASGI บน Docker Compose ไฟล์เดิม
+
+Compose ใช้ Gunicorn WSGI โดยค่าเริ่มต้น กำหนด `BEM_USE_ASGI=1` เพื่อเปิด Gunicorn ASGI
+และให้ endpoint แชตใช้ DSPy async งาน PostgreSQL ทำในช่วงสั้น ๆ ก่อนและหลังเรียกโมเดล
+ASGI ใช้ 2 worker processes โดยค่าเริ่มต้น ปรับได้ด้วย `BEM_ASGI_WORKERS`
+แต่ละ worker จำกัดการเรียกโมเดลที่กำลังทำงานไว้ 48 รายการ จำนวนนี้เป็น concurrency
+โควตาจำนวนคำขอและ token ต่อนาทีของ Gemini ต้องพิจารณาแยกกัน
+
+หยุดเฉพาะ backend ทดสอบตัวเดิมที่ใช้พอร์ต 8001 แล้วเปิดรอบ ASGI กับฐานข้อมูลทดสอบ
+
+```bash
+BEM_USE_ASGI=1 BEM_ASGI_WORKERS=2 docker compose run \
+  --rm --build --name bem-asgi-test -p 127.0.0.1:8001:8000 \
+  -e DJANGO_HTTPS_DOMAIN= -e GEMINI_REASONING_EFFORT= backend
+```
+
+ตรวจว่าหน้าแชตและ static files โหลดได้ ลองส่งข้อความเปิดเคสและส่งข้อความต่อในเคสเดิม
+จากนั้นเทียบ burst 200 คนกับ baseline Gunicorn `2×24` โดยใช้โมเดลและ VM เดิม
+
+```bash
+run_dir="results/asgi-2workers-200-$(date -u +%Y%m%dT%H%M%SZ)"
+python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
+  --users 1 --output "$run_dir/smoke.csv" &&
+python3 scripts/load_chat.py --base-url http://127.0.0.1:8001 \
+  --users 200 --vm-metrics --p95-limit-ms 15000 --output "$run_dir/chat.csv"
+```
+
+ดูจำนวนคำตอบ, p95, `agent_queue_ms`, `agent_ms` และ error log ก่อนเลือกค่า deploy
+ถ้าผลทดสอบดีและต้องการใช้ ASGI กับ backend จริง ให้หยุดคอนเทนเนอร์ทดสอบก่อน
+แล้วรัน `BEM_USE_ASGI=1 BEM_ASGI_WORKERS=2 docker compose up -d --build backend`
+หลัง deploy ให้ลองแชตผ่าน HTTPS และตรวจ static files
+กลับไป Gunicorn WSGI ด้วย `BEM_USE_ASGI=0 BEM_GUNICORN_THREADS=24 docker compose up -d backend`

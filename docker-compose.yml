@@ -22,6 +22,7 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       DJANGO_HTTPS_DOMAIN: bem-ai.dataforthai.org
+      BEM_USE_ASGI: "${BEM_USE_ASGI:-0}"
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       postgres:
@@ -31,6 +32,11 @@ services:
       - -ec
       - |
         python manage.py migrate --noinput
+        if [ "$${BEM_USE_ASGI}" = "1" ]; then
+          exec gunicorn config.asgi:application \
+            --bind 0.0.0.0:8000 --worker-class asgi --workers "${BEM_ASGI_WORKERS:-2}" \
+            --asgi-lifespan off --access-logfile - --error-logfile -
+        fi
         exec gunicorn config.wsgi:application \
           --bind 0.0.0.0:8000 --worker-class gthread \
           --workers 2 --threads "${BEM_GUNICORN_THREADS:-16}" \

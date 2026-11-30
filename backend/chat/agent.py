@@ -157,7 +157,7 @@ class LMCallTimer(BaseCallback):
         self.durations_ms.append((perf_counter() - started) * 1000)
 
 
-def run_agent(*, case, history: str, message: str, lm_call_durations_ms=None) -> AgentResult:
+def _agent_lm(lm_call_durations_ms):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
@@ -166,20 +166,36 @@ def run_agent(*, case, history: str, message: str, lm_call_durations_ms=None) ->
     reasoning_effort = os.getenv("GEMINI_REASONING_EFFORT")
     if reasoning_effort:
         lm_options["reasoning_effort"] = reasoning_effort
-    lm = dspy.LM(
+    return dspy.LM(
         os.getenv("GEMINI_MODEL", "gemini/gemini-2.5-flash"),
         api_key=api_key,
         temperature=0.7,
         callbacks=callbacks,
         **lm_options,
     )
-    with dspy.context(lm=lm):
-        raw = dspy.Predict(BEMIncidentSignature)(
-            ticket_id=case.ticket_id, case_status=case.status, current_case=_case_text(case),
-            missing_fields=_missing_fields(case),
-            taxonomy=TAXONOMY_TEXT, routing_catalog=CATALOG, chat_history=history or "ยังไม่มีประวัติการสนทนา",
-            user_message=message,
-        )
+
+
+def _agent_inputs(case, history, message):
+    return dict(
+        ticket_id=case.ticket_id, case_status=case.status, current_case=_case_text(case),
+        missing_fields=_missing_fields(case), taxonomy=TAXONOMY_TEXT, routing_catalog=CATALOG,
+        chat_history=history or "ยังไม่มีประวัติการสนทนา", user_message=message,
+    )
+
+
+def run_agent(*, case, history: str, message: str, lm_call_durations_ms=None) -> AgentResult:
+    with dspy.context(lm=_agent_lm(lm_call_durations_ms)):
+        raw = dspy.Predict(BEMIncidentSignature)(**_agent_inputs(case, history, message))
+    return _agent_result(raw)
+
+
+async def run_agent_async(*, case, history: str, message: str, lm_call_durations_ms=None) -> AgentResult:
+    with dspy.context(lm=_agent_lm(lm_call_durations_ms)):
+        raw = await dspy.Predict(BEMIncidentSignature).acall(**_agent_inputs(case, history, message))
+    return _agent_result(raw)
+
+
+def _agent_result(raw):
     data = {field: getattr(raw, field, "") for field in AgentResult.model_fields}
     result = AgentResult.model_validate(data)
     result.routing_category = result.routing_category.strip().upper()
