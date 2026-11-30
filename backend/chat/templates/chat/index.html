@@ -3,7 +3,7 @@
 <html lang="th">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>BEM Care — Incident Reporting</title>
   <style>
@@ -12,7 +12,27 @@
     .logout-form{flex:none;margin-left:auto}
     .secure + .logout-form{margin-left:0}
     .logout-form button{padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--white);color:var(--navy);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer}
-    @media(max-width:850px){.topbar{height:66px}.secure{display:none}.secure + .logout-form{margin-left:auto}.layout{height:calc(100vh - 66px);min-height:0;padding:0;display:block}.side{display:none}.chat{height:100%;border:0;border-radius:0}.bubble{max-width:88%}.flow{display:none}}
+    @media(max-width:850px){
+      body{display:flex;flex-direction:column;height:100vh;height:var(--chat-viewport-height,100dvh);min-height:0;overflow:hidden}
+      .topbar{flex:none;height:calc(60px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));gap:10px}
+      .logo{width:clamp(60px,19vw,130px);flex:none}
+      .brand{min-width:0;padding-left:10px;line-height:1.2}
+      .brand strong{font-size:14px}
+      .brand small{display:none}
+      .secure,.side,.flow{display:none}
+      .secure + .logout-form{margin-left:auto}
+      .layout{width:100%;height:auto;min-height:0;flex:1;margin:0;padding:0;display:flex}
+      .chat{flex:1;min-height:0;border:0;border-radius:0}
+      .chat-head{flex:none;padding:8px 12px}
+      .chat-head .avatar{width:36px;height:36px;border-radius:12px}
+      #messages{min-height:0;padding:12px;overscroll-behavior:contain}
+      .bubble{max-width:calc(100% - 39px);overflow-wrap:anywhere}
+      .composer{flex:none;padding:8px max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+      .safety{margin-bottom:6px;line-height:1.35}
+      .form{gap:8px}
+      .form input{font-size:16px;padding:9px 10px;min-height:44px}
+      .form button{min-width:52px;min-height:44px;padding:0 12px}
+    }
     .assistant[data-pending] .bubble{display:flex;align-items:center;gap:10px;color:var(--navy);background:#f0f9fc;box-shadow:none}
     .thinking-dots{display:inline-flex;gap:4px;flex:none}
     .thinking-dots i{width:5px;height:5px;border-radius:50%;background:currentColor;animation:thinking-pulse 1.2s ease-in-out infinite}
@@ -51,7 +71,7 @@
     <section class="chat">
       <div class="chat-head"><div class="avatar"><img src="{% static 'chat/bem-care-agent.png' %}" alt="BEM Care"></div><div><h1>BEM Care</h1><p>ผู้ช่วยชายสำหรับรับแจ้งเหตุทางพิเศษและรถไฟฟ้า</p></div><div class="flow"><small>ขั้นตอน</small><strong id="flow">รอรับแจ้ง</strong></div></div>
       <div id="messages"></div>
-      <div class="composer"><p class="safety">หากมีอันตรายเร่งด่วน โปรดออกจากพื้นที่เสี่ยง แจ้งเจ้าหน้าที่ใกล้จุดเกิดเหตุ และติดต่อบริการฉุกเฉินทันที</p><form id="chat-form" class="form"><input id="message" required autocomplete="off" maxlength="4000" placeholder="เล่าเหตุที่พบ สถานที่ และเวลาที่เกิดเหตุ…"><button id="send" type="submit" disabled>ส่ง</button></form></div>
+      <div class="composer"><p class="safety">หากมีอันตรายเร่งด่วน โปรดออกจากพื้นที่เสี่ยง แจ้งเจ้าหน้าที่ใกล้จุดเกิดเหตุ และติดต่อบริการฉุกเฉินทันที</p><form id="chat-form" class="form"><input id="message" aria-label="พิมพ์ข้อความ" required autocomplete="off" maxlength="4000" placeholder="เล่าเหตุที่พบ สถานที่ และเวลาที่เกิดเหตุ…"><button id="send" type="submit" disabled>ส่ง</button></form></div>
     </section>
   </main>
   <div id="pin-card" hidden data-url="{% url 'chat_pin' %}" data-tiles="{{ incident_tile_url }}" data-attribution="{{ incident_tile_attribution }}">
@@ -80,6 +100,22 @@
   <div id="toasts" class="toast-wrap"></div>
 <script>
 const box=document.querySelector('#messages'),form=document.querySelector('#chat-form'),input=document.querySelector('#message'),send=document.querySelector('#send');
+const mobileLayout=window.matchMedia('(max-width:850px)');
+const viewport=window.visualViewport;
+function fitMobileViewport(){
+  if(!mobileLayout.matches){
+    document.documentElement.style.removeProperty('--chat-viewport-height');
+    return;
+  }
+  const atLatestMessage=box.scrollHeight-box.clientHeight-box.scrollTop<48;
+  document.documentElement.style.setProperty('--chat-viewport-height',`${Math.round(viewport.height)}px`);
+  if(atLatestMessage)box.scrollTop=box.scrollHeight;
+}
+if(viewport){
+  viewport.addEventListener('resize',fitMobileViewport);
+  mobileLayout.addEventListener('change',fitMobileViewport);
+  fitMobileViewport();
+}
 const agentAvatar="{% static 'chat/bem-care-agent.png' %}";
 const ticket=document.querySelector('#ticket'),statusEl=document.querySelector('#status'),taxonomy=document.querySelector('#taxonomy'),timeline=document.querySelector('#timeline'),flow=document.querySelector('#flow');let lastEventId=0;
 const greeting='สวัสดีครับ ผม “BEM Care” ผู้ช่วย AI รับแจ้งเหตุของ BEM ครับ\n\nผมช่วยคุณได้ดังนี้\n• รับแจ้งเหตุเกี่ยวกับทางพิเศษ รถไฟฟ้า สถานี และการให้บริการ\n• เปิดเคสและออก Ticket ID ให้ทันทีเมื่อรับทราบปัญหา\n• แจ้งความคืบหน้าเมื่อเคสกำลังดำเนินการหรือปิดเคส\n\nบอกผมได้เลยครับว่าคุณพบปัญหาอะไร';
@@ -188,7 +224,7 @@ form.addEventListener('submit',async event=>{
     pending.remove();
     if(generation===chatGeneration)add('assistant',error.message);
   }
-  finally{pending.remove();send.disabled=false;input.focus()}
+  finally{pending.remove();send.disabled=false;if(!mobileLayout.matches)input.focus()}
 });
 document.querySelector('#reset').addEventListener('click',async()=>{if(ticket.className==='ticket'&&!confirm('เริ่มแจ้งเหตุใหม่? เคสปัจจุบันยังติดตามต่อได้ด้วย Ticket ID เดิม'))return;const response=await chatFetch('/api/chat/reset/',{method:'POST',headers:{'X-CSRFToken':csrf()}}).catch(()=>null);if(!response?.ok)return;const data=await response.json();lastEventId=Math.max(data.cursor||0,lastEventId);chatGeneration++;staffCursor=0;resetView();input.focus()});
 let chatGeneration=0;
